@@ -1,112 +1,274 @@
-import 'dart:io';
-
-import 'package:flutter/foundation.dart'; // Tambahkan ini untuk kIsWeb
+import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:provider/provider.dart';
 
-class CameraPage extends StatefulWidget {
+import '../repositories/foto_repository_impl.dart';
+import '../viewmodels/camera_viewmodel.dart';
+
+// Pembungkus memasang Provider untuk halaman ini
+class CameraPage extends StatelessWidget {
   const CameraPage({super.key});
 
   @override
-  State<CameraPage> createState() => _CameraPageState();
+  Widget build(BuildContext context) {
+    return ChangeNotifierProvider(
+      create: (_) => CameraViewModel(FotoRepositoryImpl()),
+      child: const _CameraView(),
+    );
+  }
 }
 
-class _CameraPageState extends State<CameraPage> {
-  XFile? foto;
-  String status = 'Belum ada foto';
-  bool loading = false;
+class _CameraView extends StatelessWidget {
+  const _CameraView();
 
-  Future<void> ambilFoto() async {
-    try {
-      final hasil = await ImagePicker().pickImage(
-        source: ImageSource.camera,
-        preferredCameraDevice: CameraDevice.rear,
-        imageQuality: 75,
+  // Web + kamera: buka preview webcam (butuh context, jadi di View).
+  // Selain itu serahkan ke ViewModel.
+  Future<void> _ambil(BuildContext context, ImageSource source) async {
+    final vm = context.read<CameraViewModel>();
+    if (kIsWeb && source == ImageSource.camera) {
+      final hasil = await showDialog<XFile>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => const WebcamDialog(),
       );
-      if (!mounted) return;
-      setState(() {
-        foto = hasil;
-        status = hasil == null
-            ? 'Pengambilan dibatalkan'
-            : 'Foto siap diunggah';
-      });
-    } catch (e) {
-      if (mounted) setState(() => status = 'Kamera gagal: $e');
+      await vm.terimaFoto(hasil);
+    } else {
+      await vm.ambilFoto(source);
     }
   }
 
-  Future<void> unggah() async {
-    if (foto == null || loading) return;
-
-    final client = Supabase.instance.client;
-    final user = client.auth.currentUser;
-    if (user == null) return;
-
-    setState(() => loading = true);
-    try {
-      final path = '${user.id}/${DateTime.now().microsecondsSinceEpoch}.jpg';
-      final bytes = await foto!.readAsBytes();
-
-      // Gunakan uploadBinary agar kompatibel untuk Web maupun Mobile
-      await client.storage
-          .from('todo-images')
-          .uploadBinary(
-            path,
-            bytes,
-            fileOptions: const FileOptions(contentType: 'image/jpeg'),
-          );
-      if (mounted) setState(() => status = 'Upload berhasil!');
-    } catch (e) {
-      if (mounted) setState(() => status = 'Upload gagal: $e');
-    } finally {
-      if (mounted) setState(() => loading = false);
-    }
+  Future<void> _unggah(BuildContext context) async {
+    final berhasil = await context.read<CameraViewModel>().unggah();
+    if (!berhasil || !context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Foto berhasil diunggah'),
+        backgroundColor: Colors.green,
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final vm = context.watch<CameraViewModel>();
+    final fotoBytes = vm.fotoBytes;
+
     return Center(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            if (foto != null) ...[
-              ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: kIsWeb
-                    ? Image.network(foto!.path, height: 200, fit: BoxFit.cover)
-                    : Image.file(
-                        File(foto!.path),
-                        height: 200,
-                        fit: BoxFit.cover,
+        padding: const EdgeInsets.all(20),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Text(
+                'Kamera dan Upload Foto',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 20),
+              // Preview foto
+              if (fotoBytes != null)
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Image.memory(
+                    fotoBytes,
+                    width: 250,
+                    height: 250,
+                    fit: BoxFit.contain,
+                  ),
+                )
+              else
+                Container(
+                  width: 250,
+                  height: 200,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade200,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Icon(
+                    Icons.camera_alt_outlined,
+                    size: 70,
+                    color: Colors.grey,
+                  ),
+                ),
+              const SizedBox(height: 16),
+              Text(vm.status, textAlign: TextAlign.center),
+              const SizedBox(height: 20),
+              // Tombol Ambil Foto dan Pilih dari Galeri bersandingan
+              Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: vm.isLoading
+                          ? null
+                          : () => _ambil(context, ImageSource.camera),
+                      icon: const Icon(Icons.camera_alt),
+                      label: const Text('Ambil Foto'),
+                      style: ElevatedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
                       ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: vm.isLoading
+                          ? null
+                          : () => _ambil(context, ImageSource.gallery),
+                      icon: const Icon(Icons.photo_library),
+                      label: const Text('Galeri'),
+                      style: ElevatedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      ),
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 12),
+              // Tombol upload lebar penuh di bawahnya
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: fotoBytes == null || vm.isLoading
+                      ? null
+                      : () => _unggah(context),
+                  icon: const Icon(Icons.cloud_upload),
+                  label: const Text('Upload ke Supabase'),
+                  style: ElevatedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                ),
+              ),
+              if (vm.isLoading) ...[
+                const SizedBox(height: 16),
+                const CircularProgressIndicator(),
+              ],
             ],
-            Text(status, style: const TextStyle(fontWeight: FontWeight.w500)),
-            const SizedBox(height: 16),
-            ElevatedButton.icon(
-              onPressed: ambilFoto,
-              icon: const Icon(Icons.camera_alt),
-              label: const Text('Ambil Foto'),
-            ),
-            const SizedBox(height: 8),
-            ElevatedButton.icon(
-              onPressed: foto == null || loading ? null : unggah,
-              icon: loading
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.cloud_upload),
-              label: const Text('Upload ke Supabase'),
-            ),
-          ],
+          ),
         ),
       ),
+    );
+  }
+}
+
+// Dialog webcam untuk Flutter Web
+class WebcamDialog extends StatefulWidget {
+  const WebcamDialog({super.key});
+
+  @override
+  State<WebcamDialog> createState() => _WebcamDialogState();
+}
+
+class _WebcamDialogState extends State<WebcamDialog> {
+  CameraController? _controller;
+  String? _error;
+  bool _siap = false;
+  bool _mengambil = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _initKamera();
+  }
+
+  Future<void> _initKamera() async {
+    try {
+      final cameras = await availableCameras();
+      if (cameras.isEmpty) {
+        setState(() => _error = 'Webcam tidak ditemukan');
+        return;
+      }
+      final controller = CameraController(
+        cameras.first,
+        ResolutionPreset.medium,
+        enableAudio: false,
+      );
+      await controller.initialize();
+      if (!mounted) {
+        controller.dispose();
+        return;
+      }
+      setState(() {
+        _controller = controller;
+        _siap = true;
+      });
+    } on CameraException catch (e) {
+      if (!mounted) return;
+      setState(() => _error = 'Kamera gagal dibuka: ${e.code}');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = 'Kamera gagal dibuka: $e');
+    }
+  }
+
+  Future<void> _ambil(BuildContext context, ImageSource source) async {
+    final vm = context.read<CameraViewModel>();
+    if (kIsWeb && source == ImageSource.camera) {
+      final hasil = await showDialog<XFile>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => const WebcamDialog(),
+      );
+      if (hasil != null) {
+        await vm.terimaFoto(hasil);
+      } else {
+        // Fallback jika batal atau webcam tidak ditemukan
+        await vm.ambilFoto(ImageSource.gallery);
+      }
+    } else {
+      await vm.ambilFoto(source);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget isi;
+    if (_error != null) {
+      isi = Padding(
+        padding: const EdgeInsets.all(16),
+        child: Text(_error!, textAlign: TextAlign.center),
+      );
+    } else if (!_siap || _controller == null) {
+      isi = const SizedBox(
+        height: 200,
+        child: Center(child: CircularProgressIndicator()),
+      );
+    } else {
+      isi = ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: AspectRatio(
+          aspectRatio: _controller!.value.aspectRatio,
+          child: CameraPreview(_controller!),
+        ),
+      );
+    }
+
+    return AlertDialog(
+      title: const Text('Ambil Foto'),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: isi,
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Batal'),
+        ),
+        ElevatedButton.icon(
+          onPressed: _siap && !_mengambil ? _ambil : null,
+          icon: const Icon(Icons.camera_alt),
+          label: const Text('Jepret'),
+        ),
+      ],
     );
   }
 }

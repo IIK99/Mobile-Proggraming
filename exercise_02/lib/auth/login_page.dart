@@ -1,23 +1,35 @@
 import 'package:flutter/material.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:provider/provider.dart';
 
+import '../repositories/auth_repository_impl.dart';
+import '../viewmodels/auth_viewmodel.dart';
 import 'register_page.dart';
 
-class LoginPage extends StatefulWidget {
+// Pembungkus memasang Provider untuk halaman ini
+class LoginPage extends StatelessWidget {
   const LoginPage({super.key});
 
   @override
-  State<LoginPage> createState() => _LoginPageState();
+  Widget build(BuildContext context) {
+    return ChangeNotifierProvider(
+      create: (_) => AuthViewModel(AuthRepositoryImpl()),
+      child: const _LoginView(),
+    );
+  }
 }
 
-class _LoginPageState extends State<LoginPage> {
+class _LoginView extends StatefulWidget {
+  const _LoginView();
+
+  @override
+  State<_LoginView> createState() => _LoginViewState();
+}
+
+class _LoginViewState extends State<_LoginView> {
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
-
-  bool _isLoading = false;
-  bool _hidePassword = true;
-  String? _errorMessage;
+  bool _showPassword = false; // state tampilan saja
 
   @override
   void dispose() {
@@ -26,36 +38,18 @@ class _LoginPageState extends State<LoginPage> {
     super.dispose();
   }
 
-  Future<void> _login() async {
+  void _login() {
     if (!_formKey.currentState!.validate()) return;
-
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
-
-    try {
-      await Supabase.instance.client.auth.signInWithPassword(
-        email: _emailController.text.trim(),
-        password: _passwordController.text,
-      );
-
-      // AuthGate akan otomatis menampilkan TodoPage setelah session terbentuk.
-    } on AuthException catch (e) {
-      if (mounted) setState(() => _errorMessage = e.message);
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _errorMessage = 'Login gagal. Periksa koneksi internet dan coba lagi.';
-        });
-      }
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
-    }
+    context.read<AuthViewModel>().login(
+      _emailController.text,
+      _passwordController.text,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final vm = context.watch<AuthViewModel>();
+
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
       body: Center(
@@ -64,95 +58,89 @@ class _LoginPageState extends State<LoginPage> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 400),
             child: Card(
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-                side: const BorderSide(color: Color(0xFFE2E8F0)),
-              ),
               child: Padding(
                 padding: const EdgeInsets.all(24),
                 child: Form(
                   key: _formKey,
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const Icon(
-                        Icons.school_outlined,
-                        size: 44,
-                        color: Color(0xFF0284C7),
+                      Center(
+                        child: Container(
+                          width: 120,
+                          height: 120,
+                          padding: const EdgeInsets.all(8),
+                          child: Image.asset(
+                            'assets/images/logo-unpam.png',
+                            fit: BoxFit.contain,
+                            errorBuilder: (context, error, stackTrace) {
+                              return const Icon(
+                                Icons.broken_image_outlined,
+                                size: 80,
+                                color: Colors.red,
+                              );
+                            },
+                          ),
+                        ),
                       ),
-                      const SizedBox(height: 12),
                       const Text(
-                        'Masuk Akun Mahasiswa',
+                        'Login',
                         textAlign: TextAlign.center,
                         style: TextStyle(
-                          fontSize: 20,
+                          fontSize: 22,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 8),
                       const Text(
-                        'Kelola daftar tugas kuliah harianmu dengan aman',
+                        'Praktikum Mobile',
                         textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 13, color: Colors.black54),
                       ),
                       const SizedBox(height: 24),
-
-                      if (_errorMessage != null) ...[
-                        Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFFEF2F2),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: const Color(0xFFFECACA)),
-                          ),
-                          child: Text(
-                            _errorMessage!,
-                            style: const TextStyle(
-                              color: Color(0xFFB91C1C),
-                              fontSize: 13,
-                            ),
-                          ),
+                      if (vm.errorMessage != null) ...[
+                        Text(
+                          vm.errorMessage!,
+                          style: const TextStyle(color: Colors.red),
                         ),
                         const SizedBox(height: 16),
                       ],
-
                       TextFormField(
                         controller: _emailController,
                         keyboardType: TextInputType.emailAddress,
                         decoration: const InputDecoration(
-                          labelText: 'Email',
+                          labelText: 'Email Mahasiswa',
                           prefixIcon: Icon(Icons.email_outlined),
                           border: OutlineInputBorder(),
                         ),
                         validator: (value) {
                           final email = value?.trim() ?? '';
                           if (email.isEmpty) return 'Email wajib diisi';
-                          if (!email.contains('@') || !email.contains('.')) {
+                          if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                              .hasMatch(email)) {
                             return 'Format email tidak valid';
                           }
                           return null;
                         },
                       ),
                       const SizedBox(height: 16),
-
                       TextFormField(
                         controller: _passwordController,
-                        obscureText: _hidePassword,
+                        obscureText: !_showPassword,
+                        onFieldSubmitted: (_) => _login(),
                         decoration: InputDecoration(
                           labelText: 'Password',
                           prefixIcon: const Icon(Icons.lock_outline),
                           border: const OutlineInputBorder(),
                           suffixIcon: IconButton(
-                            onPressed: () {
-                              setState(() => _hidePassword = !_hidePassword);
-                            },
                             icon: Icon(
-                              _hidePassword
-                                  ? Icons.visibility_outlined
-                                  : Icons.visibility_off_outlined,
+                              _showPassword
+                                  ? Icons.visibility_off
+                                  : Icons.visibility,
                             ),
+                            onPressed: () {
+                              setState(() => _showPassword = !_showPassword);
+                            },
                           ),
                         ),
                         validator: (value) {
@@ -163,27 +151,29 @@ class _LoginPageState extends State<LoginPage> {
                         },
                       ),
                       const SizedBox(height: 24),
-
                       FilledButton(
-                        onPressed: _isLoading ? null : _login,
+                        onPressed: vm.isLoading ? null : _login,
                         style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          backgroundColor: Colors.blueAccent,
+                          padding: const EdgeInsets.all(14),
                         ),
-                        child: _isLoading
+                        child: vm.isLoading
                             ? const SizedBox(
-                                height: 20,
-                                width: 20,
+                                width: 22,
+                                height: 22,
                                 child: CircularProgressIndicator(
                                   strokeWidth: 2.5,
                                   color: Colors.white,
                                 ),
                               )
-                            : const Text('Masuk Sekarang'),
+                            : const Text(
+                                'Masuk Sekarang',
+                                style: TextStyle(fontSize: 16),
+                              ),
                       ),
                       const SizedBox(height: 12),
-
                       TextButton(
-                        onPressed: _isLoading
+                        onPressed: vm.isLoading
                             ? null
                             : () {
                                 Navigator.push(
