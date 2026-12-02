@@ -19,6 +19,28 @@ class LokasiViewModel extends ChangeNotifier with SafeNotifier {
   bool perluPengaturanLokasi = false;
   bool perluPengaturanAplikasi = false;
 
+  // Daftar 3 Marker Lokasi Kampus (sesuai tugas modul)
+  final List<TempatKampus> daftarKampus = const [
+    TempatKampus(
+      id: 'unpam_pusat',
+      nama: 'UNPAM Pusat (Pamulang)',
+      latitude: -6.3453,
+      longitude: 106.7340,
+    ),
+    TempatKampus(
+      id: 'unpam_viktor',
+      nama: 'UNPAM Kampus Viktor',
+      latitude: -6.3461,
+      longitude: 106.6917,
+    ),
+    TempatKampus(
+      id: 'unpam_witana',
+      nama: 'UNPAM Witana Harja',
+      latitude: -6.3385,
+      longitude: 106.7372,
+    ),
+  ];
+
   // Pesan status ditampilkan merah jika pengambilan lokasi gagal
   bool get gagal => !isLoading && lokasi == null && status != _statusAwal;
 
@@ -45,7 +67,6 @@ class LokasiViewModel extends ChangeNotifier with SafeNotifier {
     } on RepositoryException catch (e) {
       status = e.message;
     } catch (e) {
-      // tidak crash, tampilkan pesan error
       status = e.toString().replaceFirst('Exception: ', '');
     } finally {
       isLoading = false;

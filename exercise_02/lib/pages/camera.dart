@@ -204,22 +204,16 @@ class _WebcamDialogState extends State<WebcamDialog> {
     }
   }
 
-  Future<void> _ambil(BuildContext context, ImageSource source) async {
-    final vm = context.read<CameraViewModel>();
-    if (kIsWeb && source == ImageSource.camera) {
-      final hasil = await showDialog<XFile>(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => const WebcamDialog(),
-      );
-      if (hasil != null) {
-        await vm.terimaFoto(hasil);
-      } else {
-        // Fallback jika batal atau webcam tidak ditemukan
-        await vm.ambilFoto(ImageSource.gallery);
-      }
-    } else {
-      await vm.ambilFoto(source);
+  Future<void> _ambil() async {
+    if (_controller == null || !_siap || _mengambil) return;
+    setState(() => _mengambil = true);
+    try {
+      final foto = await _controller!.takePicture();
+      if (mounted) Navigator.of(context).pop(foto);
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Gagal mengambil foto: $e');
+    } finally {
+      if (mounted) setState(() => _mengambil = false);
     }
   }
 
@@ -264,7 +258,7 @@ class _WebcamDialogState extends State<WebcamDialog> {
           child: const Text('Batal'),
         ),
         ElevatedButton.icon(
-          onPressed: _siap && !_mengambil ? _ambil : null,
+          onPressed: _siap && !_mengambil ? () => _ambil() : null,
           icon: const Icon(Icons.camera_alt),
           label: const Text('Jepret'),
         ),

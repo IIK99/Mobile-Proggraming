@@ -1,3 +1,4 @@
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/utils/currency_formatter.dart';
@@ -16,13 +17,15 @@ class DashboardScreen extends StatefulWidget {
 class _DashboardScreenState extends State<DashboardScreen> {
   final _service = SupabaseService();
   bool _isLoading = true;
+  int _selectedTab = 0;
 
   BudgetProfile? _profile;
   BudgetAllocation? _allocation;
-  Map<String, double> _spent = {};
-  List<DebtReceivable> _debtsReceivables = [];
+  CategoryTotals _spent = {};
+  DebtList _debtsReceivables = [];
   double _extraIncome = 0;
-  List<IncomeEntry> _recentIncomes = [];
+  IncomeList _recentIncomes = [];
+  TransactionList _recentTransactions = [];
 
   @override
   void initState() {
@@ -39,6 +42,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final items = await _service.getActiveDebtsReceivables();
       final extraIncome = await _service.getMonthlyExtraIncome();
       final recentIncomes = await _service.getRecentIncomes();
+      final recentTx = await _service.getRecentTransactions();
 
       if (!mounted) return;
       setState(() {
@@ -48,6 +52,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         _debtsReceivables = items;
         _extraIncome = extraIncome;
         _recentIncomes = recentIncomes;
+        _recentTransactions = recentTx;
         _isLoading = false;
       });
     } catch (e) {
@@ -55,7 +60,28 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
-  // Modal Tambah Transaksi Pengeluaran / Setoran
+  double get _totalIncomeIn => (_allocation?.monthlyIncome ?? 0) + _extraIncome;
+
+  double get _totalMoneyOut =>
+      (_spent['primary'] ?? 0) +
+      (_spent['secondary'] ?? 0) +
+      (_spent['debt'] ?? 0) +
+      (_spent['savings'] ?? 0) +
+      (_spent['emergency'] ?? 0) +
+      (_spent['investment'] ?? 0);
+
+  double get _currentBankBalance => _totalIncomeIn - _totalMoneyOut;
+
+  double get _mandatoryMonthlyDebt => _debtsReceivables.fold(
+    0.0,
+    (sum, e) =>
+        sum +
+        (e.monthlyInstallment > 0 ? e.monthlyInstallment : e.remainingAmount),
+  );
+
+  double get _netIncomeFor5Posts =>
+      (_totalIncomeIn - _mandatoryMonthlyDebt).clamp(0, double.infinity);
+
   void _showAddTransactionDialog() {
     String selectedCat = 'primary';
     final amountCtrl = TextEditingController();
@@ -65,18 +91,43 @@ class _DashboardScreenState extends State<DashboardScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Catat Pengeluaran / Setoran'),
+          title: const Text('Bayar / Setor Pos Anggaran'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Text(
+                'Saldo Tersedia: ${CurrencyFormatter.formatRupiah(_currentBankBalance)}',
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                  color: Colors.teal,
+                ),
+              ),
+              const SizedBox(height: 12),
               DropdownButtonFormField<String>(
                 value: selectedCat,
                 decoration: const InputDecoration(labelText: 'Kategori Pos'),
                 items: const [
-                  DropdownMenuItem(value: 'primary', child: Text('Primer (Pokok)')),
-                  DropdownMenuItem(value: 'secondary', child: Text('Sekunder (Gaya Hidup)')),
-                  DropdownMenuItem(value: 'savings', child: Text('Setor Tabungan')),
-                  DropdownMenuItem(value: 'investment', child: Text('Setor Investasi')),
+                  DropdownMenuItem(
+                    value: 'primary',
+                    child: Text('Primer (Pokok)'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'secondary',
+                    child: Text('Sekunder (Gaya Hidup)'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'savings',
+                    child: Text('Setor Tabungan'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'emergency',
+                    child: Text('Setor Dana Darurat'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'investment',
+                    child: Text('Setor Investasi'),
+                  ),
                 ],
                 onChanged: (v) => setDialogState(() => selectedCat = v!),
               ),
@@ -84,6 +135,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               TextField(
                 controller: amountCtrl,
                 keyboardType: TextInputType.number,
+                inputFormatters: [ThousandsSeparatorInputFormatter()],
                 decoration: const InputDecoration(labelText: 'Nominal (Rp)'),
               ),
               const SizedBox(height: 10),
@@ -100,18 +152,41 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
             FilledButton(
               onPressed: () async {
-                final amt = double.tryParse(amountCtrl.text) ?? 0;
+                final amt = CurrencyFormatter.parseRupiah(amountCtrl.text);
                 if (amt <= 0) return;
-                await _service.addTransaction(
-                  category: selectedCat,
-                  amount: amt,
-                  note: noteCtrl.text,
-                );
-                if (!mounted) return;
-                Navigator.pop(ctx);
-                _loadDashboardData();
+
+                if (amt > _currentBankBalance) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Saldo tidak mencukupi! Catat pemasukan terlebih dahulu.',
+                      ),
+                      backgroundColor: Colors.red,
+                    ),
+                  );
+                  return;
+                }
+
+                try {
+                  await _service.addTransaction(
+                    category: selectedCat,
+                    amount: amt,
+                    note: noteCtrl.text,
+                  );
+                  if (!mounted) return;
+                  Navigator.pop(ctx);
+                  _loadDashboardData();
+                } catch (e) {
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Gagal menyimpan setoran: $e'),
+                      backgroundColor: Colors.red,
+                    ),
+                  );
+                }
               },
-              child: const Text('Simpan'),
+              child: const Text('Bayar / Setor'),
             ),
           ],
         ),
@@ -119,7 +194,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  // Modal Tambah Pemasukan Harian / Sidejob / Freelance
   void _showAddIncomeDialog() {
     String sourceType = 'daily_income';
     final amountCtrl = TextEditingController();
@@ -130,7 +204,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Catat Pemasukan Harian / Tambahan'),
+          title: const Text('Catat Pemasukan Masuk'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -152,7 +226,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ),
                     DropdownMenuItem(
                       value: 'bonus',
-                      child: Text('Bonus / Lainnya'),
+                      child: Text('Bonus / Tambahan Gaji'),
                     ),
                   ],
                   onChanged: (v) => setDialogState(() => sourceType = v!),
@@ -161,6 +235,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 TextField(
                   controller: amountCtrl,
                   keyboardType: TextInputType.number,
+                  inputFormatters: [ThousandsSeparatorInputFormatter()],
                   decoration: const InputDecoration(
                     labelText: 'Nominal Masuk (Rp)',
                   ),
@@ -169,13 +244,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 TextField(
                   controller: noteCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Keterangan (Contoh: Narik / Orderan Web)',
+                    labelText: 'Keterangan (Contoh: Narik / Project Web)',
                   ),
                 ),
                 const SizedBox(height: 10),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Tanggal Pemasukan'),
+                  title: const Text('Tanggal Masuk'),
                   subtitle: Text(
                     '${selectedDate.day}/${selectedDate.month}/${selectedDate.year}',
                   ),
@@ -202,7 +277,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
             FilledButton(
               onPressed: () async {
-                final amt = double.tryParse(amountCtrl.text) ?? 0;
+                final amt = CurrencyFormatter.parseRupiah(amountCtrl.text);
                 if (amt <= 0) return;
 
                 await _service.addIncomeEntry(
@@ -217,21 +292,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 if (!mounted) return;
                 Navigator.pop(ctx);
                 _loadDashboardData();
-
-                if (_allocation != null) {
-                  final saveCut = amt * (_allocation!.savingsPct / 100);
-                  final invCut = amt * (_allocation!.investmentPct / 100);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      duration: const Duration(seconds: 5),
-                      content: Text(
-                        'Tersimpan! Langsung sisihkan ${CurrencyFormatter.formatRupiah(saveCut)} ke Tabungan & ${CurrencyFormatter.formatRupiah(invCut)} ke Investasi.',
-                      ),
-                    ),
-                  );
-                }
               },
-              child: const Text('Simpan'),
+              child: const Text('Tambah Saldo'),
             ),
           ],
         ),
@@ -239,9 +301,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  // Modal Tambah Utang / Tunggakan / Piutang
-  void _showAddDebtReceivableDialog() {
-    String type = 'debt';
+  void _showAddDebtDialog() {
+    String type = 'arrears';
     final nameCtrl = TextEditingController();
     final totalCtrl = TextEditingController();
     final monthlyCtrl = TextEditingController();
@@ -250,26 +311,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Tambah Utang / Tunggakan / Piutang'),
+          title: const Text('Tambah Tunggakan Wajib / Cicilan'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 DropdownButtonFormField<String>(
                   value: type,
-                  decoration: const InputDecoration(labelText: 'Jenis Catatan'),
+                  decoration: const InputDecoration(labelText: 'Kategori'),
                   items: const [
                     DropdownMenuItem(
-                      value: 'debt',
-                      child: Text('Utang / Cicilan'),
-                    ),
-                    DropdownMenuItem(
                       value: 'arrears',
-                      child: Text('Tunggakan'),
+                      child: Text('Tunggakan Wajib (KPR / Tagihan)'),
                     ),
                     DropdownMenuItem(
-                      value: 'receivable',
-                      child: Text('Piutang (Orang Pinjam)'),
+                      value: 'debt',
+                      child: Text('Cicilan Bulanan'),
                     ),
                   ],
                   onChanged: (v) => setDialogState(() => type = v!),
@@ -278,26 +335,28 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 TextField(
                   controller: nameCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Nama Pihak / Lembaga',
+                    labelText: 'Nama Tagihan / Lembaga (Contoh: KPR BTN)',
                   ),
                 ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: totalCtrl,
                   keyboardType: TextInputType.number,
+                  inputFormatters: [ThousandsSeparatorInputFormatter()],
                   decoration: const InputDecoration(
-                    labelText: 'Total Nominal (Rp)',
+                    labelText: 'Total Sisa Pokok (Rp)',
                   ),
                 ),
                 const SizedBox(height: 10),
-                if (type != 'receivable')
-                  TextField(
-                    controller: monthlyCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Cicilan per Bulan (Rp)',
-                    ),
+                TextField(
+                  controller: monthlyCtrl,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [ThousandsSeparatorInputFormatter()],
+                  decoration: const InputDecoration(
+                    labelText: 'Wajib Bayar per Bulan (Rp)',
+                    hintText: 'Contoh: 800.000',
                   ),
+                ),
               ],
             ),
           ),
@@ -308,8 +367,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
             FilledButton(
               onPressed: () async {
-                final total = double.tryParse(totalCtrl.text) ?? 0;
-                final monthly = double.tryParse(monthlyCtrl.text) ?? 0;
+                final total = CurrencyFormatter.parseRupiah(totalCtrl.text);
+                final monthly = CurrencyFormatter.parseRupiah(monthlyCtrl.text);
                 if (nameCtrl.text.isEmpty || total <= 0) return;
 
                 await _service.addDebtReceivable(
@@ -334,37 +393,96 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  void _triggerMonthlyReset() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            OnboardingScreen(isMonthlyReset: true, existingProfile: _profile),
+      ),
+    );
+  }
+
+  void _confirmUndo({
+    required String title,
+    required String subtitle,
+    required Future<void> Function() onConfirm,
+  }) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(
+          'Yakin ingin mengurungkan catatan "$subtitle"?\n\nSaldo tersedia dan progres anggaran akan otomatis dihitung ulang.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () async {
+              try {
+                await onConfirm();
+                if (!mounted) return;
+                Navigator.pop(ctx);
+                _loadDashboardData();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      'Catatan berhasil diurungkan & saldo diperbarui.',
+                    ),
+                  ),
+                );
+              } catch (e) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('Gagal mengurungkan: $e'),
+                    backgroundColor: Colors.red,
+                  ),
+                );
+              }
+            },
+            child: const Text('Ya, Urungkan'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
-    if (_profile == null || _allocation == null) {
-      return const OnboardingScreen();
+    if (_profile == null) {
+      return const OnboardingScreen(isPostAuthSetup: true);
     }
 
-    final baseIncome = _profile!.monthlyIncome;
-    final totalIncome = baseIncome + _extraIncome;
-    final activeMonthlyDebt = _debtsReceivables
-        .where((e) => e.type != 'receivable')
-        .fold(0.0, (sum, e) => sum + e.monthlyInstallment);
+    if (_allocation == null) {
+      return OnboardingScreen(isMonthlyReset: true, existingProfile: _profile);
+    }
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Dashboard Smart Budget'),
+        title: Text('Smart Budget (${_service.currentMonthYear})'),
         actions: [
           IconButton(
-            tooltip: 'Edit Profil & Pendapatan',
+            tooltip: 'Reset Akhir Bulan (Mulai 0%)',
+            icon: const Icon(Icons.restart_alt),
+            onPressed: _triggerMonthlyReset,
+          ),
+          IconButton(
+            tooltip: 'Edit Profil & Aset Investasi',
             icon: const Icon(Icons.manage_accounts),
             onPressed: () async {
               final updated = await Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (_) => EditProfileScreen(
-                    currentProfile: _profile!,
-                    activeMonthlyDebt: activeMonthlyDebt,
-                  ),
+                  builder: (_) => EditProfileScreen(currentProfile: _profile!),
                 ),
               );
               if (updated == true) _loadDashboardData();
@@ -385,187 +503,634 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
         ],
       ),
-      body: RefreshIndicator(
-        onRefresh: _loadDashboardData,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            // Header Ringkasan Dana & Pemasukan Tambahan
-            Card(
-              color: Colors.teal.shade50,
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 640),
+          child: RefreshIndicator(
+            onRefresh: _loadDashboardData,
+            child: IndexedStack(
+              index: _selectedTab,
+              children: [
+                _buildOverviewTab(),
+                _buildCashflowTab(),
+                _buildDebtTab(),
+                _buildPieChartReportTab(),
+              ],
+            ),
+          ),
+        ),
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _selectedTab,
+        onDestinationSelected: (idx) => setState(() => _selectedTab = idx),
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.account_balance_wallet_outlined),
+            selectedIcon: Icon(Icons.account_balance_wallet),
+            label: 'Dompet',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.receipt_long_outlined),
+            selectedIcon: Icon(Icons.receipt_long),
+            label: 'Arus Kas',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.assignment_late_outlined),
+            selectedIcon: Icon(Icons.assignment_late),
+            label: 'Tunggakan & Cicilan',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.pie_chart_outline),
+            selectedIcon: Icon(Icons.pie_chart),
+            label: 'Laporan',
+          ),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _showAddTransactionDialog,
+        icon: const Icon(Icons.payments),
+        label: const Text('Bayar / Setor'),
+      ),
+    );
+  }
+
+  Widget _buildOverviewTab() {
+    final debtPaidThisMonth = _spent['debt'] ?? 0;
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 80),
+      children: [
+        Card(
+          color: Colors.teal.shade800,
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Saldo Tersedia Saat Ini',
+                  style: TextStyle(color: Colors.white70, fontSize: 13),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  CurrencyFormatter.formatRupiah(_currentBankBalance),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 28,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const Divider(color: Colors.white24, height: 20),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      'Total Dana Bulan Ini: ${CurrencyFormatter.formatRupiah(totalIncome)}',
+                      'Total Masuk: ${CurrencyFormatter.formatRupiah(_totalIncomeIn)}',
                       style: const TextStyle(
-                        fontSize: 18,
+                        color: Colors.white70,
+                        fontSize: 12,
+                      ),
+                    ),
+                    Text(
+                      'Terpakai: ${CurrencyFormatter.formatRupiah(_totalMoneyOut)}',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+                if (_profile!.hasInvestment) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    'Aset Investasi (${_profile!.investmentSource}): ${CurrencyFormatter.formatRupiah(_profile!.investmentBalance + (_spent['investment'] ?? 0))}',
+                    style: const TextStyle(
+                      color: Colors.amberAccent,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: Colors.teal.shade900,
+                    ),
+                    onPressed: _showAddIncomeDialog,
+                    icon: const Icon(Icons.add_circle),
+                    label: const Text('Tambah Pemasukan (Harian / Sidejob)'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        const Text(
+          '1. Tunggakan Wajib & Cicilan (Nominal Tetap)',
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 6),
+        _buildBudgetProgress(
+          'Tunggakan & Cicilan Wajib',
+          debtPaidThisMonth,
+          _mandatoryMonthlyDebt,
+          Colors.red,
+        ),
+        const SizedBox(height: 12),
+
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              '2. Alokasi 5 Pos (Sisa Bersih)',
+              style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+            ),
+            Text(
+              CurrencyFormatter.formatRupiah(_netIncomeFor5Posts),
+              style: const TextStyle(
+                fontWeight: FontWeight.bold,
+                color: Colors.teal,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        _buildBudgetProgress(
+          'Primer (${_allocation!.primaryPct}%)',
+          _spent['primary'] ?? 0,
+          _allocation!.primaryAmount(_netIncomeFor5Posts),
+          Colors.blue,
+        ),
+        _buildBudgetProgress(
+          'Sekunder (${_allocation!.secondaryPct}%)',
+          _spent['secondary'] ?? 0,
+          _allocation!.secondaryAmount(_netIncomeFor5Posts),
+          Colors.orange,
+        ),
+        _buildBudgetProgress(
+          'Tabungan (${_allocation!.savingsPct}%)',
+          _spent['savings'] ?? 0,
+          _allocation!.savingsAmount(_netIncomeFor5Posts),
+          Colors.teal,
+          isTargetSavings: true,
+        ),
+        _buildBudgetProgress(
+          'Dana Darurat (${_allocation!.emergencyPct}%)',
+          _spent['emergency'] ?? 0,
+          _allocation!.emergencyAmount(_netIncomeFor5Posts),
+          Colors.indigo,
+          isTargetSavings: true,
+        ),
+        _buildBudgetProgress(
+          'Investasi (${_allocation!.investmentPct}%)',
+          _spent['investment'] ?? 0,
+          _allocation!.investmentAmount(_netIncomeFor5Posts),
+          Colors.purple,
+          isTargetSavings: true,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCashflowTab() {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 80),
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Pemasukan Tambahan Bulan Ini',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            TextButton.icon(
+              onPressed: _showAddIncomeDialog,
+              icon: const Icon(Icons.add),
+              label: const Text('Tambah'),
+            ),
+          ],
+        ),
+        if (_recentIncomes.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Text('Belum ada pemasukan tambahan bulan ini.'),
+          )
+        else
+          ..._recentIncomes.map((inc) {
+            final label =
+                '+ ${CurrencyFormatter.formatRupiah(inc.amount)} (${inc.sourceType})';
+            return Card(
+              child: ListTile(
+                leading: const Icon(Icons.arrow_downward, color: Colors.green),
+                title: Text(
+                  label,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: Colors.green,
+                  ),
+                ),
+                subtitle: Text(
+                  'Tgl: ${inc.incomeDate.day}/${inc.incomeDate.month}/${inc.incomeDate.year}'
+                  '${inc.note.isNotEmpty ? " • ${inc.note}" : ""}',
+                ),
+                trailing: inc.id == null
+                    ? null
+                    : OutlinedButton.icon(
+                        onPressed: () => _confirmUndo(
+                          title: 'Urungkan Pemasukan?',
+                          subtitle: label,
+                          onConfirm: () => _service.deleteIncomeEntry(inc.id!),
+                        ),
+                        icon: const Icon(Icons.undo, size: 16),
+                        label: const Text('Urungkan'),
+                      ),
+              ),
+            );
+          }),
+        const Divider(height: 32),
+        const Text(
+          'Riwayat Pembayaran & Setoran (Saldo Keluar)',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 8),
+        if (_recentTransactions.isEmpty)
+          const Text('Belum ada transaksi pembayaran bulan ini.')
+        else
+          ..._recentTransactions.map((tx) {
+            final id = tx['id']?.toString();
+            final amt = (tx['amount'] as num).toDouble();
+            final cat = tx['category'] as String;
+            final note = (tx['note'] as String?) ?? '';
+            final label = '- ${CurrencyFormatter.formatRupiah(amt)} ($cat)';
+
+            return Card(
+              child: ListTile(
+                leading: const Icon(Icons.arrow_upward, color: Colors.red),
+                title: Text(
+                  label,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: Colors.red,
+                  ),
+                ),
+                subtitle: Text(note.isNotEmpty ? note : 'Tanpa catatan'),
+                trailing: id == null
+                    ? null
+                    : OutlinedButton.icon(
+                        onPressed: () => _confirmUndo(
+                          title: 'Urungkan Pembayaran?',
+                          subtitle: label,
+                          onConfirm: () => _service.deleteTransaction(id),
+                        ),
+                        icon: const Icon(Icons.undo, size: 16),
+                        label: const Text('Urungkan'),
+                      ),
+              ),
+            );
+          }),
+      ],
+    );
+  }
+
+  Widget _buildDebtTab() {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 80),
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Daftar Tunggakan Wajib & Cicilan',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: _showAddDebtDialog,
+              icon: const Icon(Icons.add),
+              label: const Text('Tambah'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (_debtsReceivables.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 20),
+            child: Center(
+              child: Text(
+                'Belum ada catatan tunggakan wajib atau cicilan aktif.',
+              ),
+            ),
+          )
+        else
+          ..._debtsReceivables.map((item) {
+            final isArrears = item.type == 'arrears';
+            final payAmount = item.monthlyInstallment > 0
+                ? item.monthlyInstallment
+                : item.remainingAmount;
+
+            return Card(
+              child: ListTile(
+                leading: Icon(
+                  isArrears ? Icons.warning_amber : Icons.credit_score,
+                  color: Colors.red,
+                ),
+                title: Text(
+                  '${item.personOrInstitution} (${isArrears ? "Tunggakan Wajib" : "Cicilan"})',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                subtitle: Text(
+                  'Wajib/bln: ${CurrencyFormatter.formatRupiah(payAmount)} • Sisa Total: ${CurrencyFormatter.formatRupiah(item.remainingAmount)}',
+                ),
+                trailing: FilledButton(
+                  onPressed: () async {
+                    if (payAmount > _currentBankBalance) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Saldo utama tidak cukup untuk membayar kewajiban ini!',
+                          ),
+                          backgroundColor: Colors.red,
+                        ),
+                      );
+                      return;
+                    }
+
+                    await _service.payDebtReceivable(
+                      item: item,
+                      paymentAmount: payAmount,
+                    );
+                    _loadDashboardData();
+                  },
+                  child: const Text('Bayar'),
+                ),
+              ),
+            );
+          }),
+      ],
+    );
+  }
+
+  // --- TAB 4: LAPORAN REALISASI (SELESAI% / 100%) ---
+  Widget _buildPieChartReportTab() {
+    final primarySpent = _spent['primary'] ?? 0;
+    final secondarySpent = _spent['secondary'] ?? 0;
+    final debtSpent = _spent['debt'] ?? 0;
+    final savingsSpent = _spent['savings'] ?? 0;
+    final emergencySpent = _spent['emergency'] ?? 0;
+    final investmentSpent = _spent['investment'] ?? 0;
+
+    final primaryTarget = _allocation!.primaryAmount(_netIncomeFor5Posts);
+    final secondaryTarget = _allocation!.secondaryAmount(_netIncomeFor5Posts);
+    final debtTarget = _mandatoryMonthlyDebt;
+    final savingsTarget = _allocation!.savingsAmount(_netIncomeFor5Posts);
+    final emergencyTarget = _allocation!.emergencyAmount(_netIncomeFor5Posts);
+    final investmentTarget = _allocation!.investmentAmount(_netIncomeFor5Posts);
+
+    final totalSpent =
+        primarySpent +
+        secondarySpent +
+        debtSpent +
+        savingsSpent +
+        emergencySpent +
+        investmentSpent;
+    final totalTarget =
+        primaryTarget +
+        secondaryTarget +
+        debtTarget +
+        savingsTarget +
+        emergencyTarget +
+        investmentTarget;
+
+    final overallCompletionPct = totalTarget > 0
+        ? ((totalSpent / totalTarget) * 100).clamp(0.0, 100.0)
+        : 0.0;
+    final remainingPct = (100.0 - overallCompletionPct).clamp(0.0, 100.0);
+
+    final items = [
+      {
+        'label': 'Tunggakan & Cicilan',
+        'spent': debtSpent,
+        'target': debtTarget,
+        'color': Colors.red,
+      },
+      {
+        'label': 'Primer',
+        'spent': primarySpent,
+        'target': primaryTarget,
+        'color': Colors.blue,
+      },
+      {
+        'label': 'Sekunder',
+        'spent': secondarySpent,
+        'target': secondaryTarget,
+        'color': Colors.orange,
+      },
+      {
+        'label': 'Tabungan',
+        'spent': savingsSpent,
+        'target': savingsTarget,
+        'color': Colors.teal,
+      },
+      {
+        'label': 'Dana Darurat',
+        'spent': emergencySpent,
+        'target': emergencyTarget,
+        'color': Colors.indigo,
+      },
+      {
+        'label': 'Investasi',
+        'spent': investmentSpent,
+        'target': investmentTarget,
+        'color': Colors.purple,
+      },
+    ];
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 80),
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              'Laporan Realisasi (${_service.currentMonthYear})',
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            Chip(
+              backgroundColor: Colors.teal.shade100,
+              label: Text(
+                '${overallCompletionPct.toStringAsFixed(0)}% / 100%',
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  color: Colors.teal.shade900,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+
+        // Pie Chart Total Penyelesaian Keseluruhan vs Sisa Target (Total 100%)
+        if (totalTarget <= 0)
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(24),
+              child: Center(
+                child: Text(
+                  'Belum ada target anggaran bulan ini untuk ditampilkan.',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ),
+          )
+        else ...[
+          SizedBox(
+            height: 220,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                PieChart(
+                  PieChartData(
+                    sectionsSpace: 2,
+                    centerSpaceRadius: 56,
+                    sections: [
+                      if (overallCompletionPct > 0)
+                        PieChartSectionData(
+                          color: Colors.teal,
+                          value: overallCompletionPct,
+                          title: '${overallCompletionPct.toStringAsFixed(0)}%',
+                          radius: 52,
+                          titleStyle: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
+                        ),
+                      if (remainingPct > 0)
+                        PieChartSectionData(
+                          color: Colors.grey.shade300,
+                          value: remainingPct,
+                          title: '${remainingPct.toStringAsFixed(0)}%',
+                          radius: 48,
+                          titleStyle: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.black54,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '${overallCompletionPct.toStringAsFixed(0)}% / 100%',
+                      style: const TextStyle(
+                        fontSize: 16,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Pokok: ${CurrencyFormatter.formatRupiah(baseIncome)}  •  '
-                      'Harian/Sidejob: ${CurrencyFormatter.formatRupiah(_extraIncome)}',
-                      style: const TextStyle(fontSize: 13),
+                    const Text(
+                      'Terselesaikan',
+                      style: TextStyle(fontSize: 11, color: Colors.black54),
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Profil: Usia ${_profile!.ageGroup} • ${_profile!.maritalStatus} • '
-                      '${_profile!.hasInvestment ? "Punya Investasi" : "Belum Punya Investasi"}',
-                      style: const TextStyle(fontSize: 12, color: Colors.black54),
-                    ),
-                    const SizedBox(height: 12),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton.tonalIcon(
-                        onPressed: _showAddIncomeDialog,
-                        icon: const Icon(Icons.add_circle_outline),
-                        label: const Text(
-                          'Catat Pemasukan Harian / Sidejob / Freelance',
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(Icons.circle, size: 12, color: Colors.teal),
+              const SizedBox(width: 4),
+              Text(
+                'Selesai (${CurrencyFormatter.formatRupiah(totalSpent)})',
+                style: const TextStyle(fontSize: 12),
+              ),
+              const SizedBox(width: 16),
+              Icon(Icons.circle, size: 12, color: Colors.grey.shade300),
+              const SizedBox(width: 4),
+              Text(
+                'Sisa (${CurrencyFormatter.formatRupiah((totalTarget - totalSpent).clamp(0, double.infinity))})',
+                style: const TextStyle(fontSize: 12),
+              ),
+            ],
+          ),
+          const Divider(height: 32),
+
+          const Text(
+            'Rincian Penyelesaian per Pos (Selesai% / 100%)',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 10),
+          ...items.map((item) {
+            final spent = item['spent'] as double;
+            final target = item['target'] as double;
+            final color = item['color'] as Color;
+            final pct = target > 0
+                ? ((spent / target) * 100).clamp(0.0, 100.0)
+                : 0.0;
+
+            return Card(
+              margin: const EdgeInsets.only(bottom: 10),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Row(
+                          children: [
+                            CircleAvatar(backgroundColor: color, radius: 7),
+                            const SizedBox(width: 8),
+                            Text(
+                              item['label'] as String,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
                         ),
+                        Text(
+                          '${pct.toStringAsFixed(0)}% / 100%',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: color,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    LinearProgressIndicator(
+                      value: (pct / 100).clamp(0.0, 1.0),
+                      minHeight: 7,
+                      borderRadius: BorderRadius.circular(4),
+                      color: color,
+                      backgroundColor: Colors.grey.shade200,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Tersetor: ${CurrencyFormatter.formatRupiah(spent)} dari target ${CurrencyFormatter.formatRupiah(target)}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Colors.black54,
                       ),
                     ),
                   ],
                 ),
               ),
-            ),
-            const SizedBox(height: 16),
-
-            // Kontrol Progress Bar per Pos Anggaran (berdasarkan totalIncome)
-            const Text(
-              'Kontrol Pos Anggaran Bulan Ini',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            _buildBudgetProgress(
-              'Primer (${_allocation!.primaryPct}%)',
-              _spent['primary'] ?? 0,
-              _allocation!.primaryAmount(totalIncome),
-              Colors.blue,
-            ),
-            _buildBudgetProgress(
-              'Sekunder (${_allocation!.secondaryPct}%)',
-              _spent['secondary'] ?? 0,
-              _allocation!.secondaryAmount(totalIncome),
-              Colors.orange,
-            ),
-            _buildBudgetProgress(
-              'Utang & Tunggakan (${_allocation!.debtPct}%)',
-              _spent['debt'] ?? 0,
-              _allocation!.debtAmount(totalIncome),
-              Colors.red,
-            ),
-            _buildBudgetProgress(
-              'Tabungan (${_allocation!.savingsPct}%)',
-              _spent['savings'] ?? 0,
-              _allocation!.savingsAmount(totalIncome),
-              Colors.teal,
-              isTargetSavings: true,
-            ),
-            _buildBudgetProgress(
-              'Investasi (${_allocation!.investmentPct}%)',
-              _spent['investment'] ?? 0,
-              _allocation!.investmentAmount(totalIncome),
-              Colors.purple,
-              isTargetSavings: true,
-            ),
-
-            const Divider(height: 32),
-
-            // Modul Utang, Tunggakan & Piutang
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  'Utang, Tunggakan & Piutang',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                ),
-                TextButton.icon(
-                  onPressed: _showAddDebtReceivableDialog,
-                  icon: const Icon(Icons.add),
-                  label: const Text('Tambah'),
-                ),
-              ],
-            ),
-            if (_debtsReceivables.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 12),
-                child: Text(
-                  'Belum ada catatan utang, tunggakan, atau piutang aktif.',
-                ),
-              )
-            else
-              ..._debtsReceivables.map((item) {
-                final isReceivable = item.type == 'receivable';
-                return Card(
-                  child: ListTile(
-                    leading: Icon(
-                      isReceivable ? Icons.call_received : Icons.call_made,
-                      color: isReceivable ? Colors.green : Colors.red,
-                    ),
-                    title: Text(item.personOrInstitution),
-                    subtitle: Text(
-                      '${isReceivable ? "Piutang" : "Kewajiban"} • Sisa: ${CurrencyFormatter.formatRupiah(item.remainingAmount)}',
-                    ),
-                    trailing: FilledButton.tonal(
-                      onPressed: () async {
-                        await _service.payDebtReceivable(
-                          item: item,
-                          paymentAmount: item.monthlyInstallment > 0
-                              ? item.monthlyInstallment
-                              : item.remainingAmount,
-                        );
-                        _loadDashboardData();
-                      },
-                      child: Text(isReceivable ? 'Diterima' : 'Bayar'),
-                    ),
-                  ),
-                );
-              }),
-
-            const Divider(height: 32),
-
-            // Riwayat Pemasukan Harian / Tambahan
-            const Text(
-              'Riwayat Pemasukan Harian / Tambahan',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            if (_recentIncomes.isEmpty)
-              const Padding(
-                padding: EdgeInsets.only(bottom: 60),
-                child: Text('Belum ada pemasukan harian/sidejob yang dicatat bulan ini.'),
-              )
-            else
-              ..._recentIncomes.map((inc) {
-                final dailySavings = inc.amount * (_allocation!.savingsPct / 100);
-                return Card(
-                  child: ListTile(
-                    leading: const Icon(Icons.payments, color: Colors.teal),
-                    title: Text(
-                      '${CurrencyFormatter.formatRupiah(inc.amount)} (${inc.sourceType})',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: Text(
-                      'Tgl: ${inc.incomeDate.day}/${inc.incomeDate.month}/${inc.incomeDate.year}'
-                      '${inc.note.isNotEmpty ? " • ${inc.note}" : ""}\n'
-                      'Jatah Tabungan: ${CurrencyFormatter.formatRupiah(dailySavings)}',
-                    ),
-                  ),
-                );
-              }),
-            const SizedBox(height: 60),
-          ],
-        ),
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _showAddTransactionDialog,
-        icon: const Icon(Icons.add_shopping_cart),
-        label: const Text('Catat Transaksi'),
-      ),
+            );
+          }),
+        ],
+      ],
     );
   }
 
@@ -577,7 +1142,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     bool isTargetSavings = false,
   }) {
     final ratio = limit > 0 ? (used / limit).clamp(0.0, 1.0) : 0.0;
-    final isOverWarning = !isTargetSavings && ratio >= 0.8;
+    final pctDisplay = (ratio * 100).toStringAsFixed(0);
+    final isOverWarning = !isTargetSavings && ratio >= 0.8 && limit > 0;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
@@ -590,7 +1156,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  label,
+                  '$label ($pctDisplay%)',
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
                 Text(
@@ -610,14 +1176,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
               color: isOverWarning ? Colors.red : color,
               backgroundColor: Colors.grey.shade200,
             ),
-            if (isOverWarning)
-              const Padding(
-                padding: EdgeInsets.only(top: 4),
-                child: Text(
-                  'Peringatan: Pengeluaran pos ini sudah mencapai ≥ 80%!',
-                  style: TextStyle(color: Colors.red, fontSize: 12),
-                ),
-              ),
           ],
         ),
       ),

@@ -4,6 +4,12 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/budget_models.dart';
 
+typedef CategoryTotals = Map<String, double>;
+typedef TransactionRow = Map<String, dynamic>;
+typedef TransactionList = List<TransactionRow>;
+typedef DebtList = List<DebtReceivable>;
+typedef IncomeList = List<IncomeEntry>;
+
 class SupabaseService {
   final SupabaseClient _client = Supabase.instance.client;
 
@@ -34,12 +40,35 @@ class SupabaseService {
   Future<void> saveInitialBudgetData({
     required BudgetProfile profile,
     required BudgetAllocation allocation,
+    bool clearCurrentMonthTransactions = false,
   }) async {
     final uid = currentUser!.id;
-    await _client.from('budget_profiles').upsert(profile.toJson(uid));
+    allocation.monthlyIncome = profile.monthlyIncome;
+
+    if (clearCurrentMonthTransactions) {
+      final now = DateTime.now();
+      final startOfMonth = DateTime(now.year, now.month, 1).toIso8601String();
+      await _client
+          .from('transactions')
+          .delete()
+          .eq('user_id', uid)
+          .gte('transaction_date', startOfMonth);
+      await _client
+          .from('incomes')
+          .delete()
+          .eq('user_id', uid)
+          .gte('income_date', startOfMonth.split('T').first);
+    }
+
+    await _client
+        .from('budget_profiles')
+        .upsert(profile.toJson(uid), onConflict: 'user_id');
     await _client
         .from('budget_allocations')
-        .upsert(allocation.toJson(uid, currentMonthYear));
+        .upsert(
+          allocation.toJson(uid, currentMonthYear),
+          onConflict: 'user_id,month_year',
+        );
   }
 
   Future<BudgetProfile?> getProfile() async {
@@ -56,16 +85,18 @@ class SupabaseService {
   Future<BudgetAllocation?> getCurrentAllocation() async {
     final uid = currentUser?.id;
     if (uid == null) return null;
+
     final res = await _client
         .from('budget_allocations')
         .select()
         .eq('user_id', uid)
         .eq('month_year', currentMonthYear)
         .maybeSingle();
+
     return res != null ? BudgetAllocation.fromJson(res) : null;
   }
 
-  // --- 3. TRANSAKSI HARIAN ---
+  // --- 3. TRANSAKSI HARIAN & SETORAN ---
   Future<void> addTransaction({
     required String category,
     required double amount,
@@ -81,7 +112,7 @@ class SupabaseService {
     });
   }
 
-  Future<Map<String, double>> getMonthlySpentByCategory() async {
+  Future<CategoryTotals> getMonthlySpentByCategory() async {
     final uid = currentUser!.id;
     final now = DateTime.now();
     final startOfMonth = DateTime(now.year, now.month, 1).toIso8601String();
@@ -92,11 +123,12 @@ class SupabaseService {
         .eq('user_id', uid)
         .gte('transaction_date', startOfMonth);
 
-    final Map<String, double> totals = {
+    final CategoryTotals totals = {
       'primary': 0,
       'secondary': 0,
       'debt': 0,
       'savings': 0,
+      'emergency': 0,
       'investment': 0,
     };
 
@@ -108,8 +140,23 @@ class SupabaseService {
     return totals;
   }
 
-  // --- 4. UTANG, TUNGGAKAN & PIUTANG ---
-  Future<List<DebtReceivable>> getActiveDebtsReceivables() async {
+  Future<TransactionList> getRecentTransactions() async {
+    final uid = currentUser!.id;
+    final now = DateTime.now();
+    final startOfMonth = DateTime(now.year, now.month, 1).toIso8601String();
+
+    final res = await _client
+        .from('transactions')
+        .select()
+        .eq('user_id', uid)
+        .gte('transaction_date', startOfMonth)
+        .order('transaction_date', ascending: false);
+
+    return TransactionList.from(res);
+  }
+
+  // --- 4. TUNGGAKAN WAJIB & CICILAN ---
+  Future<DebtList> getActiveDebtsReceivables() async {
     final uid = currentUser!.id;
     final res = await _client
         .from('debts_receivables')
@@ -141,14 +188,12 @@ class SupabaseService {
         .update({'remaining_amount': newRemaining, 'status': newStatus})
         .eq('id', item.id!);
 
-    if (item.type == 'debt' || item.type == 'arrears') {
-      await addTransaction(
-        category: 'debt',
-        amount: paymentAmount,
-        note:
-            'Bayar ${item.type == 'debt' ? 'Cicilan' : 'Tunggakan'}: ${item.personOrInstitution}',
-      );
-    }
+    await addTransaction(
+      category: 'debt',
+      amount: paymentAmount,
+      note:
+          'Bayar ${item.type == 'arrears' ? 'Tunggakan Wajib' : 'Cicilan'}: ${item.personOrInstitution}',
+    );
   }
 
   // --- 5. PEMASUKAN HARIAN, SIDEJOB & FREELANCE ---
@@ -179,15 +224,41 @@ class SupabaseService {
     return total;
   }
 
-  Future<List<IncomeEntry>> getRecentIncomes() async {
+  Future<IncomeList> getRecentIncomes() async {
     final uid = currentUser!.id;
+    final now = DateTime.now();
+    final startOfMonth = DateTime(
+      now.year,
+      now.month,
+      1,
+    ).toIso8601String().split('T').first;
+
     final res = await _client
         .from('incomes')
         .select()
         .eq('user_id', uid)
-        .order('income_date', ascending: false)
-        .limit(10);
+        .gte('income_date', startOfMonth)
+        .order('income_date', ascending: false);
 
     return (res as List).map((e) => IncomeEntry.fromJson(e)).toList();
+  }
+
+  // --- 6. URUNGKAN / HAPUS TRANSAKSI & PEMASUKAN ---
+  Future<void> deleteTransaction(String id) async {
+    final uid = currentUser!.id;
+    await _client
+        .from('transactions')
+        .delete()
+        .eq('id', id)
+        .eq('user_id', uid);
+  }
+
+  Future<void> deleteIncomeEntry(String id) async {
+    final uid = currentUser!.id;
+    await _client
+        .from('incomes')
+        .delete()
+        .eq('id', id)
+        .eq('user_id', uid);
   }
 }

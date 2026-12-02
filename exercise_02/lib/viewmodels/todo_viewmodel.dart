@@ -13,16 +13,36 @@ class TodoViewModel extends ChangeNotifier with SafeNotifier {
   bool isLoading = false;
   bool isSubmitting = false;
   String? errorMessage;
+  String _searchQuery = '';
 
   List<Todo> get todos => List.unmodifiable(_todos);
+  String get searchQuery => _searchQuery;
 
-  // Jumlah tugas selesai untuk teks ringkasan
+  // Daftar tugas belum selesai (sesuai kata kunci pencarian)
+  List<Todo> get activeTodos =>
+      List.unmodifiable(_todos.where((t) => !t.isDone && _cocokPencarian(t)));
+
+  // Daftar tugas sudah selesai (sesuai kata kunci pencarian)
+  List<Todo> get completedTodos =>
+      List.unmodifiable(_todos.where((t) => t.isDone && _cocokPencarian(t)));
+
   int get jumlahSelesai => _todos.where((t) => t.isDone).length;
+
+  bool _cocokPencarian(Todo todo) {
+    if (_searchQuery.isEmpty) return true;
+    final q = _searchQuery.toLowerCase();
+    return todo.title.toLowerCase().contains(q) ||
+        todo.course.toLowerCase().contains(q);
+  }
+
+  void setSearchQuery(String query) {
+    _searchQuery = query.trim();
+    notifyListeners();
+  }
 
   String _pesan(Object e) =>
       e is RepositoryException ? e.message : 'Terjadi kesalahan $e';
 
-  // Mengganti satu todo di daftar lalu memberi tahu View
   void _ganti(Todo todo) {
     final index = _todos.indexWhere((t) => t.id == todo.id);
     if (index != -1) {
